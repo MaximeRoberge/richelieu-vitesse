@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Richelieu — Vitesse & zones</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+  :root{
+    --bg:#0a1622;--panel:#0f2133;--panel-2:#13283d;--ink:#e8eef5;--ink-dim:#8fa6bd;
+    --line:#1d3650;--ok:#22c79a;--warn:#f5b740;--over:#ff5c5c;--reg:#3aa0ff;--slow:#ff5c5c;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{background:var(--bg);color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    display:flex;flex-direction:column;height:100dvh;overflow:hidden;-webkit-tap-highlight-color:transparent}
+  #status{flex:0 0 auto;padding:max(10px,env(safe-area-inset-top)) 14px 10px;
+    background:linear-gradient(180deg,var(--panel),var(--panel-2));border-bottom:1px solid var(--line)}
+  .row{display:flex;align-items:center;gap:12px}
+  .speedwrap{display:flex;align-items:baseline;gap:8px;line-height:1}
+  #speed{font-variant-numeric:tabular-nums;font-weight:800;font-size:64px;letter-spacing:-2px;transition:color .25s ease}
+  #speed.ok{color:var(--ok)} #speed.warn{color:var(--warn)} #speed.over{color:var(--over)} #speed.idle{color:var(--ink-dim)}
+  .unit{font-size:18px;color:var(--ink-dim);font-weight:600}
+  .zonebox{margin-left:auto;text-align:right;max-width:54%}
+  #zoneName{font-size:15px;font-weight:700}
+  #zoneLimit{font-size:12.5px;color:var(--ink-dim);margin-top:2px}
+  .pill{display:inline-block;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:700;margin-top:6px;border:1px solid var(--line)}
+  .pill.reg{background:rgba(58,160,255,.14);color:var(--reg);border-color:rgba(58,160,255,.4)}
+  .pill.slow{background:rgba(255,92,92,.14);color:var(--slow);border-color:rgba(255,92,92,.4)}
+  .pill.out{background:rgba(143,166,189,.12);color:var(--ink-dim)}
+  #meta{margin-top:8px;font-size:11px;color:var(--ink-dim);display:flex;gap:14px;flex-wrap:wrap}
+  #meta b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+  #map{flex:1 1 auto;background:#16222e}
+  .leaflet-control-attribution{font-size:9px}
+  #bar{flex:0 0 auto;display:flex;gap:8px;padding:8px 10px;padding-bottom:max(8px,env(safe-area-inset-bottom));background:var(--panel);border-top:1px solid var(--line)}
+  button{flex:1;appearance:none;border:1px solid var(--line);background:var(--panel-2);color:var(--ink);padding:11px 8px;border-radius:11px;font-size:13px;font-weight:600;font-family:inherit;cursor:pointer}
+  button:focus-visible{outline:2px solid var(--reg);outline-offset:2px}
+  button:active{background:var(--line)}
+  button.active{background:var(--reg);border-color:var(--reg);color:#06121f}
+  #notice{position:absolute;left:10px;right:10px;bottom:64px;z-index:1200;background:rgba(10,22,34,.94);border:1px solid var(--line);border-radius:12px;padding:12px 14px;font-size:12.5px;line-height:1.5;color:var(--ink-dim);display:none}
+  #notice.show{display:block}
+  #notice b{color:var(--ink)} #notice .x{float:right;color:var(--ink);font-weight:700;cursor:pointer;padding:0 4px}
+  #export{position:absolute;inset:0;z-index:1300;background:rgba(6,14,22,.96);display:none;flex-direction:column;padding:18px;gap:10px}
+  #export.show{display:flex}
+  #export h2{margin:0;font-size:16px} #export p{margin:0;font-size:13px;color:var(--ink-dim);line-height:1.5}
+  #export textarea{flex:1;width:100%;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:10px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;resize:none}
+  code{background:var(--panel);padding:1px 4px;border-radius:4px}
+</style>
+</head>
+<body>
+
+<div id="status">
+  <div class="row">
+    <div class="speedwrap"><span id="speed" class="idle">--</span><span class="unit">km/h</span></div>
+    <div class="zonebox">
+      <div id="zoneName">En attente du GPS…</div>
+      <div id="zoneLimit"></div>
+      <span id="zonePill" class="pill out">—</span>
+    </div>
+  </div>
+  <div id="meta">
+    <span>Précision <b id="acc">—</b></span>
+    <span>Cap <b id="head">—</b></span>
+    <span>Dist. tronçon <b id="dist">—</b></span>
+    <span id="src">Tracé: …</span>
+  </div>
+</div>
+
+<div id="map"></div>
+
+<div id="notice">
+  <span class="x" onclick="hideNotice()">✕</span>
+  <b>Outil d'aide — non officiel.</b> Le tracé de la rivière vient d'OpenStreetMap (indicateur
+  « Tracé: OSM ✓ »); sinon un tracé intégré approximatif prend le relais (« intégré »). Les bornes
+  des sous-zones 10 km/h sont approximatives, d'après les repères du règlement DORS/2023-274. La
+  <b>carte officielle de la MRC</b> et la <b>signalisation</b> font foi. Sers-toi de <b>✏️ Tracer</b>
+  pour redessiner une zone exacte. La règle « 10 km/h à ≤50 m d'une rive » n'est pas détectée
+  automatiquement.
+</div>
+
+<div id="export">
+  <h2>Coordonnées de la zone tracée</h2>
+  <p>Copie ce bloc et colle-le dans <code>CONFIG.zonesPerso</code> (en haut du fichier) pour le garder.</p>
+  <textarea id="exportText" readonly></textarea>
+  <div class="row" style="gap:8px">
+    <button onclick="copyExport()">Copier</button>
+    <button onclick="document.getElementById('export').classList.remove('show')">Fermer</button>
+  </div>
+</div>
+
+<div id="bar">
+  <button id="btnFollow" class="active" onclick="toggleFollow()">📍 Suivre</button>
+  <button id="btnTrace" onclick="toggleTrace()">✏️ Tracer</button>
+  <button id="btnUndo" onclick="undoTrace()" style="display:none">↶ Retirer</button>
+  <button id="btnExport" onclick="showExport()" style="display:none">⬇️ Exporter</button>
+  <button onclick="document.getElementById('notice').classList.toggle('show')">ⓘ Info</button>
+</div>
+
+<script>
+/* =================================================================
+   CONFIG — rivière Richelieu, règlement DORS/2023-274
+   Le tracé de la rivière est récupéré d'OpenStreetMap (suit l'eau).
+   Repli intégré si OSM indisponible. Bornes des sous-zones = approx.
+   Repères précis (bord de l'eau) :
+     Groupe Thomas Marine (St-Charles)    45.6578, -73.1944
+     Marina Auberge Handfield (St-Marc)   45.6734, -73.1937
+     Marina St-Denis                      45.7501, -73.1856
+     Traversier câble St-Denis/St-Antoine 45.78694, -73.16522
+   ================================================================= */
+const CONFIG = {
+  reachLatMin: 45.655,   // limite sud du tronçon (latitude)
+  reachLatMax: 45.792,   // limite nord du tronçon (latitude)
+  // sous-zones 10 km/h : plage de latitude (pour découper le tracé OSM)
+  //                       + segment intégré de repli (si OSM absent)
+  zones10: [
+    { nom:"Camping Bellevue ↔ Groupe Thomas Marine", latMin:45.652, latMax:45.669,
+      seg:[[45.6560,-73.1940],[45.6620,-73.1936],[45.6680,-73.1932]] },
+    { nom:"Auberge Handfield ↔ traversier Saint-Charles", latMin:45.669, latMax:45.687,
+      seg:[[45.6734,-73.1928],[45.6790,-73.1922],[45.6850,-73.1910]] },
+    { nom:"Aqueduc Bas-Richelieu ↔ traversier Saint-Denis", latMin:45.782, latMax:45.792,
+      seg:[[45.7790,-73.1672],[45.7840,-73.1655],[45.78694,-73.16522]] },
+  ],
+  reperes: [
+    { nom:"Traversier St-Denis/St-Antoine (limite nord)", ll:[45.78694,-73.16522] },
+    { nom:"Marina St-Denis", ll:[45.7501,-73.1856] },
+    { nom:"Marina Auberge Handfield", ll:[45.6734,-73.1937] },
+    { nom:"Groupe Thomas Marine (St-Charles)", ll:[45.6578,-73.1944] },
+  ],
+  // tracé intégré de repli (ligne médiane dense, sud -> nord)
+  axeFallback: [
+    [45.6560,-73.1940],[45.6620,-73.1936],[45.6680,-73.1932],[45.6734,-73.1928],
+    [45.6790,-73.1922],[45.6850,-73.1910],[45.6920,-73.1900],[45.7000,-73.1892],
+    [45.7080,-73.1886],[45.7160,-73.1882],[45.7240,-73.1878],[45.7320,-73.1872],
+    [45.7400,-73.1862],[45.7480,-73.1850],[45.7540,-73.1828],[45.7600,-73.1795],
+    [45.7660,-73.1755],[45.7720,-73.1715],[45.7790,-73.1672],[45.7840,-73.1655],
+    [45.78694,-73.16522]
+  ],
+  zonesPerso: [],
+  halfWidth_m: 200,
+  zoneWidth_m: 70,
+  bbox: [45.63,-73.23,45.81,-73.10],   // requête OSM (S,O,N,E)
+};
+
+/* ---------- carte ---------- */
+const center=[45.722,-73.180];
+const map=L.map('map',{zoomControl:true,attributionControl:true}).setView(center,12);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+CONFIG.reperes.forEach(r=>{
+  L.circleMarker(r.ll,{radius:5,color:'#fff',weight:1,fillColor:'#3aa0ff',fillOpacity:1}).addTo(map).bindPopup(r.nom);
+});
+
+/* ---------- géométrie locale ---------- */
+const R=6371000, lat0=center[0]*Math.PI/180, kx=Math.cos(lat0);
+function toXY(ll){return [R*(ll[1]*Math.PI/180)*kx, R*(ll[0]*Math.PI/180)];}
+function distSegM(p,a,b){
+  const P=toXY(p),A=toXY(a),B=toXY(b),dx=B[0]-A[0],dy=B[1]-A[1],L2=dx*dx+dy*dy;
+  let t=L2?((P[0]-A[0])*dx+(P[1]-A[1])*dy)/L2:0;t=Math.max(0,Math.min(1,t));
+  return Math.hypot(P[0]-(A[0]+t*dx),P[1]-(A[1]+t*dy));
+}
+function distSegsM(p,segs){let m=Infinity;for(const line of segs)for(let i=0;i<line.length-1;i++)m=Math.min(m,distSegM(p,line[i],line[i+1]));return m;}
+function pointInPoly(p,poly){const x=p[1],y=p[0];let inside=false;
+  for(let i=0,j=poly.length-1;i<poly.length;j=i++){const xi=poly[i][1],yi=poly[i][0],xj=poly[j][1],yj=poly[j][0];
+    if(((yi>y)!==(yj>y))&&(x<(xj-xi)*(y-yi)/(yj-yi)+xi))inside=!inside;}return inside;}
+function clipByLat(line,a,b){const out=[];let cur=[];
+  for(const pt of line){if(pt[0]>=a&&pt[0]<=b)cur.push(pt);else if(cur.length){out.push(cur);cur=[];}}
+  if(cur.length)out.push(cur);return out;}
+
+/* ---------- tracé : reach + sous-zones ---------- */
+let reachSegs=[], zoneSegs=CONFIG.zones10.map(()=>[]);
+const drawLayer=L.layerGroup().addTo(map);
+
+function drawAll(){
+  drawLayer.clearLayers();
+  reachSegs.forEach((seg,i)=>{const pl=L.polyline(seg,{color:'#3aa0ff',weight:6,opacity:.6}).addTo(drawLayer);
+    if(i===0)pl.bindPopup("Tronçon réglementé — 50 km/h, et 10 km/h à ≤50 m des rives");});
+  zoneSegs.forEach((segs,zi)=>segs.forEach(seg=>
+    L.polyline(seg,{color:'#ff5c5c',weight:7,opacity:.8}).addTo(drawLayer).bindPopup("10 km/h — "+CONFIG.zones10[zi].nom)));
+}
+function buildFromLines(lines){
+  reachSegs=[]; zoneSegs=CONFIG.zones10.map(()=>[]);
+  for(const line of lines){
+    for(const seg of clipByLat(line,CONFIG.reachLatMin,CONFIG.reachLatMax)) if(seg.length>1)reachSegs.push(seg);
+    CONFIG.zones10.forEach((z,zi)=>{for(const seg of clipByLat(line,z.latMin,z.latMax)) if(seg.length>1)zoneSegs[zi].push(seg);});
+  }
+  // garantir qu'une sous-zone vide retombe sur son segment intégré
+  CONFIG.zones10.forEach((z,zi)=>{if(!zoneSegs[zi].length)zoneSegs[zi].push(z.seg);});
+  if(!reachSegs.length)reachSegs.push(CONFIG.axeFallback);
+  drawAll();
+}
+function useFallback(){buildFromLines([CONFIG.axeFallback]);document.getElementById('src').textContent='Tracé: intégré';}
+
+async function loadOSM(){
+  const [s,w,n,e]=CONFIG.bbox;
+  const q=`[out:json][timeout:25];way["waterway"="river"](${s},${w},${n},${e});out geom;`;
+  const mirrors=['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter'];
+  for(const url of mirrors){
+    try{
+      const res=await fetch(url,{method:'POST',body:'data='+encodeURIComponent(q)});
+      if(!res.ok)continue;
+      const data=await res.json();
+      let els=(data.elements||[]).filter(el=>el.geometry&&el.geometry.length>1);
+      const named=els.filter(el=>el.tags&&/richelieu/i.test(el.tags.name||''));
+      if(named.length)els=els.filter(el=>!el.tags||!el.tags.name||/richelieu/i.test(el.tags.name));
+      const lines=els.map(el=>el.geometry.map(g=>[g.lat,g.lon]));
+      if(lines.length){buildFromLines(lines);document.getElementById('src').textContent='Tracé: OSM ✓';return;}
+    }catch(err){/* miroir suivant */}
+  }
+  useFallback();
+}
+// dessine le repli tout de suite (immédiat), puis tente OSM par-dessus
+useFallback();
+loadOSM();
+
+/* ---------- état GPS ---------- */
+let me=null,follow=true,lastFix=null;
+const meDot=L.circleMarker(center,{radius:8,color:'#06121f',weight:2,fillColor:'#22c79a',fillOpacity:1});
+const meAcc=L.circle(center,{radius:0,color:'#22c79a',weight:1,opacity:.4,fillOpacity:.08});
+
+function setSpeedClass(spd,limit){
+  const el=document.getElementById('speed');el.classList.remove('idle','ok','warn','over');
+  if(spd==null){el.classList.add('idle');return;}
+  if(limit==null){el.classList.add('ok');return;}
+  if(spd>limit+0.5)el.classList.add('over');else if(spd>limit-2)el.classList.add('warn');else el.classList.add('ok');
+}
+function classifyZone(p){
+  for(let i=0;i<zoneSegs.length;i++){if(zoneSegs[i].length&&distSegsM(p,zoneSegs[i])<CONFIG.zoneWidth_m)return{name:CONFIG.zones10[i].nom,limit:10,kind:'slow'};}
+  for(const z of CONFIG.zonesPerso){if(z.poly&&z.poly.length>2&&pointInPoly(p,z.poly))return{name:z.nom||'Zone perso',limit:z.limit||10,kind:'slow'};}
+  if(reachSegs.length&&distSegsM(p,reachSegs)<CONFIG.halfWidth_m)return{name:'Tronçon réglementé',limit:50,kind:'reg'};
+  return{name:'Hors tronçon réglementé',limit:null,kind:'out'};
+}
+function onFix(pos){
+  const c=pos.coords;me=[c.latitude,c.longitude];
+  if(!map.hasLayer(meDot)){meDot.addTo(map);meAcc.addTo(map);}
+  meDot.setLatLng(me);meAcc.setLatLng(me).setRadius(c.accuracy||0);
+  if(follow)map.setView(me,Math.max(map.getZoom(),14),{animate:true});
+  let spd=(c.speed!=null&&!isNaN(c.speed))?c.speed*3.6:null;
+  if(spd==null&&lastFix){const dt=(pos.timestamp-lastFix.t)/1000;
+    if(dt>0){const A=toXY(me),B=toXY(lastFix.ll);spd=(Math.hypot(A[0]-B[0],A[1]-B[1])/dt)*3.6;}}
+  lastFix={ll:me,t:pos.timestamp};
+  const z=classifyZone(me);
+  document.getElementById('speed').textContent=spd==null?'--':Math.round(spd);
+  setSpeedClass(spd,z.limit);
+  document.getElementById('zoneName').textContent=z.name;
+  document.getElementById('zoneLimit').textContent=
+    z.kind==='slow'?'Limite 10 km/h':z.kind==='reg'?'50 km/h — mais 10 km/h à ≤50 m des rives':'Hors du règlement Richelieu';
+  const pill=document.getElementById('zonePill');
+  pill.className='pill '+(z.kind==='slow'?'slow':z.kind==='reg'?'reg':'out');
+  pill.textContent=z.kind==='slow'?'10 km/h':z.kind==='reg'?'≤50 km/h':'—';
+  document.getElementById('acc').textContent=c.accuracy?Math.round(c.accuracy)+' m':'—';
+  document.getElementById('head').textContent=(c.heading!=null&&!isNaN(c.heading))?Math.round(c.heading)+'°':'—';
+  document.getElementById('dist').textContent=reachSegs.length?Math.round(distSegsM(me,reachSegs))+' m':'—';
+}
+function onErr(e){document.getElementById('zoneName').textContent='GPS indisponible';
+  document.getElementById('zoneLimit').textContent=e.message||'Autorise la localisation';}
+if('geolocation' in navigator){
+  navigator.geolocation.watchPosition(onFix,onErr,{enableHighAccuracy:true,maximumAge:1000,timeout:15000});
+}else{document.getElementById('zoneName').textContent='Géolocalisation non supportée';}
+
+/* ---------- suivre ---------- */
+function toggleFollow(){follow=!follow;document.getElementById('btnFollow').classList.toggle('active',follow);if(follow&&me)map.setView(me,Math.max(map.getZoom(),14));}
+map.on('dragstart',()=>{follow=false;document.getElementById('btnFollow').classList.remove('active');});
+
+/* ---------- mode tracer ---------- */
+let tracing=false,tracePts=[],traceLine=null,traceMarks=[];
+function toggleTrace(){tracing=!tracing;
+  document.getElementById('btnTrace').classList.toggle('active',tracing);
+  document.getElementById('btnUndo').style.display=tracing?'block':'none';
+  document.getElementById('btnExport').style.display=tracing?'block':'none';
+  if(tracing){follow=false;document.getElementById('btnFollow').classList.remove('active');document.getElementById('notice').classList.add('show');}}
+map.on('click',e=>{if(!tracing)return;
+  tracePts.push([+e.latlng.lat.toFixed(6),+e.latlng.lng.toFixed(6)]);
+  traceMarks.push(L.circleMarker(e.latlng,{radius:4,color:'#fff',weight:1,fillColor:'#f5b740',fillOpacity:1}).addTo(map));
+  if(traceLine)traceLine.remove();
+  traceLine=L.polygon(tracePts,{color:'#f5b740',weight:2,fillOpacity:.12}).addTo(map);});
+function undoTrace(){if(!tracePts.length)return;tracePts.pop();const m=traceMarks.pop();if(m)m.remove();
+  if(traceLine)traceLine.remove();if(tracePts.length)traceLine=L.polygon(tracePts,{color:'#f5b740',weight:2,fillOpacity:.12}).addTo(map);}
+function showExport(){document.getElementById('exportText').value=JSON.stringify({nom:"Zone tracée",limit:10,poly:tracePts},null,2);
+  document.getElementById('export').classList.add('show');}
+function copyExport(){const t=document.getElementById('exportText');t.select();
+  navigator.clipboard?.writeText(t.value).catch(()=>document.execCommand('copy'));}
+
+function hideNotice(){document.getElementById('notice').classList.remove('show');}
+setTimeout(()=>document.getElementById('notice').classList.add('show'),600);
+</script>
+</body>
+</html>
